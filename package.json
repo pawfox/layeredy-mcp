@@ -1,0 +1,46 @@
+{
+  "name": "layeredy-mcp",
+  "version": "1.0.0",
+  "description": "Model Context Protocol (MCP) server for the Layeredy API — announcements, uptime monitors & incidents, docs, short links, status pages, server metrics and logs.",
+  "type": "module",
+  "bin": {
+    "layeredy-mcp": "bin/layeredy-mcp.js"
+  },
+  "main": "src/index.js",
+  "files": [
+    "bin",
+    "src",
+    "README.md",
+    "LICENSE"
+  ],
+  "engines": {
+    "node": ">=18"
+  },
+  "scripts": {
+    "start": "node bin/layeredy-mcp.js",
+    "inspect": "npx -y @modelcontextprotocol/inspector node bin/layeredy-mcp.js"
+  },
+  "keywords": [
+    "mcp",
+    "model-context-protocol",
+    "layeredy",
+    "uptime",
+    "status-page",
+    "announcements",
+    "short-links",
+    "claude"
+  ],
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/pawfox/layeredy-mcp.git"
+  },
+  "bugs": {
+    "url": "https://github.com/pawfox/layeredy-mcp/issues"
+  },
+  "homepage": "https://github.com/pawfox/layeredy-mcp#readme",
+  "license": "MIT",
+  "dependencies": {
+    "@modelcontextprotocol/sdk": "^1.32.3",
+    "zod": "^3.25.76"
+  }
+}
