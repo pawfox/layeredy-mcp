@@ -27,6 +27,10 @@ export class LayeredyClient {
     this.config = config;
   }
 
+  withOrganization(organizationId) {
+    return new LayeredyClient({ ...this.config, organizationId });
+  }
+
   hostFor(host) {
     return host === "docs" ? this.config.docsBaseUrl : this.config.baseUrl;
   }
@@ -50,9 +54,12 @@ export class LayeredyClient {
           "LAYEREDY_API_KEY is not set. Create an API key in the Layeredy dashboard and pass it to the MCP server via the LAYEREDY_API_KEY environment variable.",
         );
       }
-      return this.config.authHeader === "x-api-key"
-        ? { "X-API-Key": key }
-        : { Authorization: `Bearer ${key}` };
+      const headers =
+        this.config.authHeader === "x-api-key"
+          ? { "X-API-Key": key }
+          : { Authorization: `Bearer ${key}` };
+      if (this.config.organizationId) headers["X-Organization-Id"] = this.config.organizationId;
+      return headers;
     }
     if (auth === "agent") {
       const token = agentToken || this.config.agentToken;

@@ -1,7 +1,7 @@
 {
   "name": "layeredy-mcp",
-  "version": "1.0.0",
-  "description": "Model Context Protocol (MCP) server for the Layeredy API — announcements, uptime monitors & incidents, docs, short links, status pages, server metrics and logs.",
+  "version": "1.1.0",
+  "description": "Model Context Protocol (MCP) server for the Layeredy API — announcements, uptime monitors, incidents & maintenance, docs, short links, status pages, servers, logs and webhooks.",
   "type": "module",
   "bin": {
     "layeredy-mcp": "bin/layeredy-mcp.js"

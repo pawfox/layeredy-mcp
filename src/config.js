@@ -25,6 +25,7 @@ export function loadConfig(argv = process.argv.slice(2), env = process.env) {
   return {
     apiKey: env.LAYEREDY_API_KEY?.trim() || undefined,
     authHeader: authHeader === "x-api-key" ? "x-api-key" : "bearer",
+    organizationId: env.LAYEREDY_ORGANIZATION_ID?.trim() || undefined,
     agentToken: env.LAYEREDY_AGENT_TOKEN?.trim() || undefined,
     baseUrl: stripSlash(env.LAYEREDY_BASE_URL || "https://app.layeredy.com"),
     docsBaseUrl: stripSlash(env.LAYEREDY_DOCS_BASE_URL || "https://page.lyrdy.co"),

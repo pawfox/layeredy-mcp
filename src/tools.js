@@ -50,7 +50,49 @@ const announcementPositions = ["top", "bottom", "push-content"];
 const incidentStatuses = ["investigating", "identified", "monitoring", "resolved"];
 const incidentSeverities = ["minor", "major", "critical"];
 const docVisibility = ["private", "unlisted", "published"];
+const maintenanceStatuses = ["scheduled", "in_progress", "completed", "cancelled"];
+const inventoryKinds = ["containers", "services", "packages", "hardware", "storage", "security"];
+const webhookEvents = ["monitor.status_changed", "incident.updated", "maintenance.updated"];
 const logLevels = ["trace", "debug", "info", "warn", "error", "fatal"];
+
+const eventFields = {
+  title: z.string().min(1).max(255).describe("Title (max 255 chars)"),
+  description: z.string().max(10000).nullable().describe("Description (max 10000 chars)"),
+  hidden: z.boolean().describe("Hide it from public view"),
+  affectedMonitors: z
+    .array(z.string().regex(/^mon_[a-f0-9]{24}$/, "must be a monitor ID like mon_<24 hex chars>"))
+    .max(100)
+    .describe("IDs of affected monitors (max 100)"),
+};
+
+const maintenanceFields = {
+  ...eventFields,
+  scheduledStart: isoDateTime.describe("Scheduled start (ISO 8601)"),
+  scheduledEnd: isoDateTime.describe("Scheduled end (ISO 8601)"),
+  notifyUsers: z.boolean().describe("Notify users about the maintenance"),
+  autoStart: z.boolean().describe("Start the maintenance automatically at the scheduled time"),
+};
+
+const componentFields = {
+  name: z.string().min(1).max(255).describe("Component name"),
+  description: z.string().max(512).nullable().describe("Component description (max 512 chars)"),
+  monitorIds: z.array(z.string()).max(500).describe("IDs of the monitors in this component (max 500)"),
+  serverIds: z.array(z.string()).max(500).describe("IDs of the servers in this component (max 500)"),
+};
+
+const webhookEventList = z
+  .array(z.enum(webhookEvents))
+  .min(1)
+  .max(3)
+  .describe("Events to deliver");
+
+export const organizationIdSchema = z
+  .string()
+  .regex(/^[a-zA-Z0-9_-]{1,64}$/, "must be a valid organization ID")
+  .optional()
+  .describe(
+    "Organization to act in when using a global key (ldg_...). Omit for LAYEREDY_ORGANIZATION_ID or the key's default workspace.",
+  );
 
 const announcementFields = {
   name: z.string().min(1).max(50).describe("Announcement name (max 50 chars)"),
@@ -210,6 +252,17 @@ export const tools = [
     handler: (c, a) => listRequest(c, "/api/v2/announcements", a),
   },
   {
+    name: "layeredy_get_announcement",
+    title: "Get announcement",
+    description:
+      "Get a single announcement by ID. Requires 'announce:read'.",
+    kind: "read",
+    auth: "apiKey",
+    inputSchema: { id: id("Announcement ID") },
+    handler: (c, a) =>
+      c.request({ method: "GET", path: `/api/v2/announcements/${enc(a.id)}` }),
+  },
+  {
     name: "layeredy_create_announcement",
     title: "Create announcement",
     description:
@@ -338,6 +391,59 @@ export const tools = [
     handler: (c, a) => c.request({ method: "GET", path: `/api/v2/uptime/monitors/${enc(a.id)}` }),
   },
   {
+    name: "layeredy_create_uptime_monitor",
+    title: "Create uptime monitor",
+    description:
+      "Create an uptime monitor. Requires 'uptime:write'.",
+    kind: "write",
+    auth: "apiKey",
+    inputSchema: {
+      name: z.string().min(1).describe("Monitor name"),
+      type: z.string().min(1).describe("Monitor type, e.g. http, ping or tcp"),
+      target: z.string().min(1).describe("What to check, e.g. a URL or host"),
+      intervalSeconds: z.number().int().min(1).describe("Seconds between checks"),
+      description: z.string().optional().describe("Monitor description"),
+    },
+    handler: (c, a) =>
+      c.request({
+        method: "POST",
+        path: "/api/v2/uptime/monitors",
+        body: pick(a, ["name", "type", "target", "intervalSeconds", "description"]),
+      }),
+  },
+  {
+    name: "layeredy_update_uptime_monitor",
+    title: "Update uptime monitor",
+    description:
+      "Update an uptime monitor. Only passed fields change. Set enabled=false to pause it or enabled=true to resume it. Requires 'uptime:write'.",
+    kind: "write",
+    idempotent: true,
+    auth: "apiKey",
+    inputSchema: {
+      id: id("Monitor ID"),
+      name: z.string().min(1).optional().describe("Monitor name"),
+      description: z.string().optional().describe("Monitor description"),
+      target: z.string().min(1).optional().describe("What to check, e.g. a URL or host"),
+      intervalSeconds: z.number().int().min(1).optional().describe("Seconds between checks"),
+      enabled: z.boolean().optional().describe("false pauses the monitor, true resumes it"),
+    },
+    handler: (c, a) => {
+      const keys = ["name", "description", "target", "intervalSeconds", "enabled"];
+      requireSomeField(a, keys);
+      return c.request({ method: "PATCH", path: `/api/v2/uptime/monitors/${enc(a.id)}`, body: pick(a, keys) });
+    },
+  },
+  {
+    name: "layeredy_list_monitor_checks",
+    title: "List monitor checks",
+    description:
+      "List recent check results for an uptime monitor. Requires 'uptime:read'.",
+    kind: "read",
+    auth: "apiKey",
+    inputSchema: { id: id("Monitor ID"), ...pagination(25) },
+    handler: (c, a) => listRequest(c, `/api/v2/uptime/monitors/${enc(a.id)}/checks`, a),
+  },
+  {
     name: "layeredy_list_uptime_incidents",
     title: "List uptime incidents",
     description:
@@ -381,6 +487,374 @@ export const tools = [
       });
     },
   },
+  {
+    name: "layeredy_create_uptime_incident",
+    title: "Create uptime incident",
+    description:
+      "Open a new incident. It may be visible on public status pages unless hidden=true. Requires 'uptime:write'.",
+    kind: "write",
+    auth: "apiKey",
+    inputSchema: {
+      title: eventFields.title,
+      description: eventFields.description.optional(),
+      severity: z.enum(incidentSeverities).optional().describe("Incident severity"),
+      hidden: eventFields.hidden.optional(),
+      affectedMonitors: eventFields.affectedMonitors.optional(),
+      startedAt: isoDateTime.optional().describe("When the incident started (ISO 8601)"),
+    },
+    handler: (c, a) =>
+      c.request({
+        method: "POST",
+        path: "/api/v2/uptime/incidents",
+        body: pick(a, ["title", "description", "severity", "hidden", "affectedMonitors", "startedAt"]),
+      }),
+  },
+  {
+    name: "layeredy_acknowledge_uptime_incident",
+    title: "Acknowledge uptime incident",
+    description:
+      "Acknowledge an incident. Requires 'uptime:write'.",
+    kind: "write",
+    idempotent: true,
+    auth: "apiKey",
+    inputSchema: { id: id("Incident ID") },
+    handler: (c, a) =>
+      c.request({ method: "POST", path: `/api/v2/uptime/incidents/${enc(a.id)}/acknowledge` }),
+  },
+  {
+    name: "layeredy_list_incident_updates",
+    title: "List incident updates",
+    description:
+      "List the timeline updates of an incident. Requires 'uptime:read'.",
+    kind: "read",
+    auth: "apiKey",
+    inputSchema: { id: id("Incident ID"), ...pagination(25) },
+    handler: (c, a) => listRequest(c, `/api/v2/uptime/incidents/${enc(a.id)}/updates`, a),
+  },
+  {
+    name: "layeredy_create_incident_update",
+    title: "Publish incident update",
+    description:
+      "Publish a timeline update on an incident, optionally with a new incident status. Requires 'uptime:write'.",
+    kind: "write",
+    auth: "apiKey",
+    inputSchema: {
+      id: id("Incident ID"),
+      message: z.string().min(1).max(10000).describe("Update message (max 10000 chars)"),
+      status: z.enum(incidentStatuses).optional().describe("New incident status"),
+    },
+    handler: (c, a) =>
+      c.request({
+        method: "POST",
+        path: `/api/v2/uptime/incidents/${enc(a.id)}/updates`,
+        body: pick(a, ["message", "status"]),
+      }),
+  },
+  {
+    name: "layeredy_list_maintenance",
+    title: "List maintenance windows",
+    description:
+      "List scheduled and past maintenance windows. Requires 'uptime:read'.",
+    kind: "read",
+    auth: "apiKey",
+    inputSchema: { ...pagination(25) },
+    handler: (c, a) => listRequest(c, "/api/v2/uptime/maintenance", a),
+  },
+  {
+    name: "layeredy_get_maintenance",
+    title: "Get maintenance window",
+    description:
+      "Get a maintenance window by ID. Requires 'uptime:read'.",
+    kind: "read",
+    auth: "apiKey",
+    inputSchema: { id: id("Maintenance window ID") },
+    handler: (c, a) =>
+      c.request({ method: "GET", path: `/api/v2/uptime/maintenance/${enc(a.id)}` }),
+  },
+  {
+    name: "layeredy_create_maintenance",
+    title: "Schedule maintenance",
+    description:
+      "Schedule a maintenance window. Set notifyUsers explicitly to control whether users are notified. Requires 'uptime:write'.",
+    kind: "write",
+    auth: "apiKey",
+    inputSchema: {
+      title: maintenanceFields.title,
+      scheduledStart: maintenanceFields.scheduledStart,
+      scheduledEnd: maintenanceFields.scheduledEnd,
+      description: maintenanceFields.description.optional(),
+      hidden: maintenanceFields.hidden.optional(),
+      affectedMonitors: maintenanceFields.affectedMonitors.optional(),
+      notifyUsers: maintenanceFields.notifyUsers.optional(),
+      autoStart: maintenanceFields.autoStart.optional(),
+    },
+    handler: (c, a) =>
+      c.request({
+        method: "POST",
+        path: "/api/v2/uptime/maintenance",
+        body: pick(a, Object.keys(maintenanceFields)),
+      }),
+  },
+  {
+    name: "layeredy_update_maintenance",
+    title: "Update maintenance window",
+    description:
+      "Update a maintenance window, or start, complete or cancel it through `status`. Only passed fields change. Requires 'uptime:write'.",
+    kind: "write",
+    idempotent: true,
+    auth: "apiKey",
+    inputSchema: {
+      id: id("Maintenance window ID"),
+      ...Object.fromEntries(Object.entries(maintenanceFields).map(([k, v]) => [k, v.optional()])),
+      status: z.enum(maintenanceStatuses).optional().describe("New maintenance status"),
+    },
+    handler: (c, a) => {
+      const keys = [...Object.keys(maintenanceFields), "status"];
+      requireSomeField(a, keys);
+      return c.request({ method: "PATCH", path: `/api/v2/uptime/maintenance/${enc(a.id)}`, body: pick(a, keys) });
+    },
+  },
+  {
+    name: "layeredy_list_status_pages",
+    title: "List status pages",
+    description:
+      "List status pages in the workspace. Requires 'uptime:read'.",
+    kind: "read",
+    auth: "apiKey",
+    inputSchema: { ...pagination(25) },
+    handler: (c, a) => listRequest(c, "/api/v2/uptime/status-pages", a),
+  },
+  {
+    name: "layeredy_get_status_page_details",
+    title: "Get status page details",
+    description:
+      "Get a status page in the workspace by ID, through the authenticated API. Requires 'uptime:read'. For public widget data use layeredy_get_status_page.",
+    kind: "read",
+    auth: "apiKey",
+    inputSchema: { id: id("Status page ID") },
+    handler: (c, a) =>
+      c.request({ method: "GET", path: `/api/v2/uptime/status-pages/${enc(a.id)}` }),
+  },
+  {
+    name: "layeredy_list_status_page_components",
+    title: "List status page components",
+    description:
+      "List the components of a status page. Requires 'uptime:read'.",
+    kind: "read",
+    auth: "apiKey",
+    inputSchema: { id: id("Status page ID") },
+    handler: (c, a) =>
+      c.request({ method: "GET", path: `/api/v2/uptime/status-pages/${enc(a.id)}/components` }),
+  },
+  {
+    name: "layeredy_create_status_page_component",
+    title: "Create status page component",
+    description:
+      "Add a component to a status page, optionally with monitors and servers attached. Requires 'uptime:write'.",
+    kind: "write",
+    auth: "apiKey",
+    inputSchema: {
+      id: id("Status page ID"),
+      name: componentFields.name,
+      description: componentFields.description.optional(),
+      monitorIds: componentFields.monitorIds.optional(),
+      serverIds: componentFields.serverIds.optional(),
+    },
+    handler: (c, a) =>
+      c.request({
+        method: "POST",
+        path: `/api/v2/uptime/status-pages/${enc(a.id)}/components`,
+        body: pick(a, Object.keys(componentFields)),
+      }),
+  },
+  {
+    name: "layeredy_update_status_page_component",
+    title: "Update status page component",
+    description:
+      "Update a status page component's name, description, monitors, servers or position. Only passed fields change. Requires 'uptime:write'.",
+    kind: "write",
+    idempotent: true,
+    auth: "apiKey",
+    inputSchema: {
+      id: id("Status page ID"),
+      categoryId: id("Component (category) ID"),
+      ...Object.fromEntries(Object.entries(componentFields).map(([k, v]) => [k, v.optional()])),
+      position: z.number().int().min(0).optional().describe("Sort position, starting at 0"),
+    },
+    handler: (c, a) => {
+      const keys = [...Object.keys(componentFields), "position"];
+      requireSomeField(a, keys);
+      return c.request({ method: "PATCH", path: `/api/v2/uptime/status-pages/${enc(a.id)}/components/${enc(a.categoryId)}`, body: pick(a, keys) });
+    },
+  },
+  {
+    name: "layeredy_delete_status_page_component",
+    title: "Delete status page component",
+    description:
+      "Delete a component from a status page. Requires 'uptime:write'.",
+    kind: "destructive",
+    auth: "apiKey",
+    inputSchema: { id: id("Status page ID"), categoryId: id("Component (category) ID") },
+    handler: (c, a) =>
+      c.request({ method: "DELETE", path: `/api/v2/uptime/status-pages/${enc(a.id)}/components/${enc(a.categoryId)}` }),
+  },
+  {
+    name: "layeredy_list_servers",
+    title: "List servers",
+    description:
+      "List monitored servers. Requires 'uptime:servers:read'.",
+    kind: "read",
+    auth: "apiKey",
+    inputSchema: { ...pagination(25) },
+    handler: (c, a) => listRequest(c, "/api/v2/uptime/servers", a),
+  },
+  {
+    name: "layeredy_get_server",
+    title: "Get server",
+    description:
+      "Get a monitored server by ID. Requires 'uptime:servers:read'.",
+    kind: "read",
+    auth: "apiKey",
+    inputSchema: { id: id("Server ID") },
+    handler: (c, a) =>
+      c.request({ method: "GET", path: `/api/v2/uptime/servers/${enc(a.id)}` }),
+  },
+  {
+    name: "layeredy_list_server_metrics",
+    title: "List server metrics",
+    description:
+      "List metric samples for a server over a recent time window. Requires 'uptime:servers:read'.",
+    kind: "read",
+    auth: "apiKey",
+    inputSchema: {
+      id: id("Server ID"),
+      minutes: z.number().int().min(1).max(43200).optional().describe("Look-back window in minutes (default 60, max 43200 = 30 days)"),
+      ...pagination(25),
+    },
+    handler: (c, a) => listRequest(c, `/api/v2/uptime/servers/${enc(a.id)}/metrics`, a, { minutes: a.minutes }),
+  },
+  {
+    name: "layeredy_get_server_inventory",
+    title: "Get server inventory",
+    description:
+      "Get the inventory snapshots reported by a server's agent, optionally for one kind. Requires 'uptime:servers:read'.",
+    kind: "read",
+    auth: "apiKey",
+    inputSchema: {
+      id: id("Server ID"),
+      kind: z.enum(inventoryKinds).optional().describe("Only return this kind of inventory"),
+    },
+    handler: (c, a) =>
+      c.request({
+        method: "GET",
+        path: `/api/v2/uptime/servers/${enc(a.id)}/inventory`,
+        query: { kind: a.kind },
+      }),
+  },
+  {
+    name: "layeredy_list_log_sources",
+    title: "List log sources",
+    description:
+      "List log sources. Requires 'uptime:logs:read'.",
+    kind: "read",
+    auth: "apiKey",
+    inputSchema: { ...pagination(25) },
+    handler: (c, a) => listRequest(c, "/api/v2/uptime/logs/sources", a),
+  },
+  {
+    name: "layeredy_get_log_source",
+    title: "Get log source",
+    description:
+      "Get a log source by ID. Requires 'uptime:logs:read'.",
+    kind: "read",
+    auth: "apiKey",
+    inputSchema: { id: id("Log source ID") },
+    handler: (c, a) =>
+      c.request({ method: "GET", path: `/api/v2/uptime/logs/sources/${enc(a.id)}` }),
+  },
+  {
+    name: "layeredy_list_log_entries",
+    title: "List log entries",
+    description:
+      "List log entries from a source over a recent time window, optionally filtered by level and service. Requires 'uptime:logs:read'.",
+    kind: "read",
+    auth: "apiKey",
+    inputSchema: {
+      id: id("Log source ID"),
+      minutes: z.number().int().min(1).max(20160).optional().describe("Look-back window in minutes (default 60, max 20160 = 14 days)"),
+      level: z.enum(logLevels).optional().describe("Filter by log level"),
+      service: z.string().max(255).optional().describe("Filter by service name"),
+      ...pagination(25),
+    },
+    handler: (c, a) =>
+      listRequest(c, `/api/v2/uptime/logs/sources/${enc(a.id)}/entries`, a, pick(a, ["minutes", "level", "service"])),
+  },
+  {
+    name: "layeredy_list_webhooks",
+    title: "List automation webhooks",
+    description:
+      "List automation webhooks. Requires 'uptime:webhooks:manage'.",
+    kind: "read",
+    auth: "apiKey",
+    inputSchema: {},
+    handler: (c) => c.request({ method: "GET", path: "/api/v2/uptime/webhooks" }),
+  },
+  {
+    name: "layeredy_create_webhook",
+    title: "Create automation webhook",
+    description:
+      "Create an automation webhook. The response contains the signing secret, which is only returned once, so save it. Requires 'uptime:webhooks:manage'; in an organization you must be the owner.",
+    kind: "write",
+    auth: "apiKey",
+    inputSchema: {
+      url: httpUrl
+        .refine((u) => u.length <= 2048, "must be at most 2048 characters")
+        .describe("URL that receives the events (max 2048 chars)"),
+      events: webhookEventList,
+    },
+    handler: (c, a) =>
+      c.request({ method: "POST", path: "/api/v2/uptime/webhooks", body: pick(a, ["url", "events"]) }),
+  },
+  {
+    name: "layeredy_update_webhook",
+    title: "Update automation webhook",
+    description:
+      "Enable or disable an automation webhook, or replace its event list. The URL cannot be changed. Requires 'uptime:webhooks:manage'.",
+    kind: "write",
+    idempotent: true,
+    auth: "apiKey",
+    inputSchema: {
+      id: id("Webhook ID"),
+      enabled: z.boolean().optional().describe("Enable or disable the webhook"),
+      events: webhookEventList.optional(),
+    },
+    handler: (c, a) => {
+      const keys = ["enabled", "events"];
+      requireSomeField(a, keys);
+      return c.request({ method: "PATCH", path: `/api/v2/uptime/webhooks/${enc(a.id)}`, body: pick(a, keys) });
+    },
+  },
+  {
+    name: "layeredy_delete_webhook",
+    title: "Delete automation webhook",
+    description:
+      "Delete an automation webhook. Requires 'uptime:webhooks:manage'.",
+    kind: "destructive",
+    auth: "apiKey",
+    inputSchema: { id: id("Webhook ID") },
+    handler: (c, a) =>
+      c.request({ method: "DELETE", path: `/api/v2/uptime/webhooks/${enc(a.id)}` }),
+  },
+  {
+    name: "layeredy_list_webhook_deliveries",
+    title: "List webhook deliveries",
+    description:
+      "List delivery attempts for an automation webhook. Requires 'uptime:webhooks:manage'.",
+    kind: "read",
+    auth: "apiKey",
+    inputSchema: { id: id("Webhook ID"), ...pagination(25) },
+    handler: (c, a) => listRequest(c, `/api/v2/uptime/webhooks/${enc(a.id)}/deliveries`, a),
+  },
 
   // ------------------------------------------------------------------ Docs (Edit API)
   {
@@ -400,6 +874,51 @@ export const tools = [
     auth: "apiKey",
     inputSchema: { id: id("Docs project ID") },
     handler: (c, a) => c.request({ method: "GET", path: `/api/v2/docs/projects/${enc(a.id)}` }),
+  },
+  {
+    name: "layeredy_list_docs_categories",
+    title: "List docs categories",
+    description:
+      "List the categories of a documentation project. Use a category ID as docsCategoryId when creating a page. Requires 'docs:read'.",
+    kind: "read",
+    auth: "apiKey",
+    inputSchema: { projectId: id("Docs project ID"), ...pagination(25) },
+    handler: (c, a) => listRequest(c, `/api/v2/docs/projects/${enc(a.projectId)}/categories`, a),
+  },
+  {
+    name: "layeredy_create_docs_page",
+    title: "Create docs page",
+    description:
+      "Create a documentation page in a category. Requires 'docs:write'. Fails with 409 if the path already exists in the project.",
+    kind: "write",
+    auth: "apiKey",
+    inputSchema: {
+      projectId: id("Docs project ID"),
+      docsCategoryId: id("Category ID (see layeredy_list_docs_categories)"),
+      title: z.string().min(1).max(255).describe("Page title"),
+      path: z
+        .string()
+        .regex(/^[a-zA-Z0-9-]{3,255}$/, "3-255 letters, numbers and hyphens only")
+        .describe("URL path of the page (3-255 letters, numbers, hyphens)"),
+      content: z.string().max(20000).optional().describe("Page content in Markdown (max 20000 chars)"),
+      visibility: z.enum(docVisibility).optional().describe("Page visibility"),
+      metaDescription: z.string().max(500).nullable().optional().describe("SEO meta description"),
+      metaKeywords: z.string().max(500).nullable().optional().describe("SEO meta keywords"),
+    },
+    handler: (c, a) =>
+      c.request({
+        method: "POST",
+        path: `/api/v2/docs/projects/${enc(a.projectId)}/pages`,
+        body: pick(a, [
+          "docsCategoryId",
+          "title",
+          "path",
+          "content",
+          "visibility",
+          "metaDescription",
+          "metaKeywords",
+        ]),
+      }),
   },
   {
     name: "layeredy_list_docs_pages",
@@ -434,8 +953,12 @@ export const tools = [
     inputSchema: {
       projectId: id("Docs project ID"),
       pageId: id("Page ID"),
-      title: z.string().max(255).optional().describe("Page title"),
-      content: z.string().optional().describe("Full page content in Markdown (replaces existing content)"),
+      title: z.string().min(1).max(255).optional().describe("Page title"),
+      content: z
+        .string()
+        .max(20000)
+        .optional()
+        .describe("Full page content in Markdown (replaces existing content, max 20000 chars)"),
       visibility: z.enum(docVisibility).optional().describe("Page visibility"),
       metaDescription: z.string().max(500).optional().describe("SEO meta description"),
       metaKeywords: z.string().max(500).optional().describe("SEO meta keywords"),
@@ -449,6 +972,17 @@ export const tools = [
         body: pick(a, keys),
       });
     },
+  },
+  {
+    name: "layeredy_delete_docs_page",
+    title: "Delete docs page",
+    description:
+      "Delete a documentation page. Requires 'docs:write'.",
+    kind: "destructive",
+    auth: "apiKey",
+    inputSchema: { projectId: id("Docs project ID"), pageId: id("Page ID") },
+    handler: (c, a) =>
+      c.request({ method: "DELETE", path: `/api/v2/docs/projects/${enc(a.projectId)}/pages/${enc(a.pageId)}` }),
   },
 
   // ------------------------------------------------------------------ Links (Edit API)
@@ -635,6 +1169,17 @@ export const tools = [
 
   // ------------------------------------------------------------------ Convenience
   {
+    name: "layeredy_list_organizations",
+    title: "List organizations",
+    description:
+      "List the organizations (workspaces) the API key can access. With a global key (ldg_...), pass a returned ID as `organizationId` to other tools to act in that workspace.",
+    kind: "read",
+    organizationScoped: false,
+    auth: "apiKey",
+    inputSchema: { ...pagination(25) },
+    handler: (c, a) => listRequest(c, "/api/v2/organizations", a),
+  },
+  {
     name: "layeredy_get_uptime_overview",
     title: "Uptime overview",
     description:
@@ -653,7 +1198,7 @@ export const tools = [
       const incidents = iKey ? incidentsRes.data[iKey] : [];
       const byStatus = {};
       for (const m of monitors) {
-        const s = String(m?.status ?? m?.currentStatus ?? "UNKNOWN").toUpperCase();
+        const s = String(m?.lastStatus ?? m?.status ?? m?.currentStatus ?? "UNKNOWN").toUpperCase();
         byStatus[s] = (byStatus[s] || 0) + 1;
       }
       const open = incidents.filter((i) => String(i?.status).toLowerCase() !== "resolved");

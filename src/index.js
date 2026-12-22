@@ -4,7 +4,7 @@ import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js"
 
 import { loadConfig } from "./config.js";
 import { LayeredyClient, LayeredyApiError } from "./client.js";
-import { tools, rawRequestTool } from "./tools.js";
+import { tools, rawRequestTool, organizationIdSchema } from "./tools.js";
 
 const require = createRequire(import.meta.url);
 const { version } = require("../package.json");
@@ -44,6 +44,22 @@ function formatError(err) {
   return { isError: true, content: [{ type: "text", text: lines.join("\n") }] };
 }
 
+function isOrganizationScoped(tool) {
+  return tool.auth === "apiKey" && tool.organizationScoped !== false;
+}
+
+export function inputSchemaFor(tool) {
+  return isOrganizationScoped(tool)
+    ? { ...tool.inputSchema, organizationId: organizationIdSchema }
+    : tool.inputSchema;
+}
+
+export function callTool(tool, client, args = {}) {
+  if (!isOrganizationScoped(tool)) return tool.handler(client.withOrganization(undefined), args);
+  const { organizationId, ...rest } = args;
+  return tool.handler(organizationId ? client.withOrganization(organizationId) : client, rest);
+}
+
 export function selectTools(config) {
   let selected = tools.filter((t) => !t.agent || config.enableAgentTools);
   if (config.enableRawRequest) selected.push(rawRequestTool);
@@ -57,9 +73,10 @@ export function createServer(config = loadConfig()) {
     { name: "layeredy-mcp", version },
     {
       instructions: [
-        "Tools for the Layeredy platform (announcement bars, uptime monitors & incidents, documentation sites, short links, status pages, server metrics and logs).",
+        "Tools for the Layeredy platform (announcement bars, uptime monitors, incidents & maintenance, documentation sites, short links, status pages, servers, logs and webhooks).",
         "Most tools need LAYEREDY_API_KEY; tools marked public work without it.",
         "List tools accept `all: true` to walk every page.",
+        "With a global key (ldg_...), call layeredy_list_organizations and pass `organizationId` to pick a workspace.",
         "Ingest tools use a per-install/per-source agent token, not the API key.",
       ].join(" "),
     },
@@ -71,12 +88,12 @@ export function createServer(config = loadConfig()) {
       {
         title: tool.title,
         description: tool.description,
-        inputSchema: tool.inputSchema,
+        inputSchema: inputSchemaFor(tool),
         annotations: annotationsFor(tool),
       },
       async (args) => {
         try {
-          return formatResult(await tool.handler(client, args ?? {}));
+          return formatResult(await callTool(tool, client, args ?? {}));
         } catch (err) {
           return formatError(err);
         }
@@ -95,7 +112,8 @@ export async function main() {
 Usage: npx -y layeredy-mcp [--read-only] [--enable-agent-tools]
 
 Environment:
-  LAYEREDY_API_KEY              API key (ldy_...) for authenticated tools
+  LAYEREDY_API_KEY              API key (ldy_... or ldg_...) for authenticated tools
+  LAYEREDY_ORGANIZATION_ID      default organization for a global (ldg_...) key
   LAYEREDY_AUTH_HEADER          bearer (default) | x-api-key
   LAYEREDY_AGENT_TOKEN          agent token for server-metric / log ingest tools
   LAYEREDY_BASE_URL             default https://app.layeredy.com
